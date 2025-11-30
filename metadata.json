@@ -1,0 +1,5 @@
+{
+  "name": "Copy of Magic Lens",
+  "description": "An AI-powered image editing application using Gemini 2.5 Flash Image. Upload an image and use natural language to edit, filter, or manipulate it instantly.",
+  "requestFramePermissions": []
+}

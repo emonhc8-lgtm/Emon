@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/vite.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Magic Lens - AI Image Editor</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>
+      body {
+        font-family: 'Inter', sans-serif;
+        background-color: #0f172a; /* Slate 900 */
+        color: #f8fafc; /* Slate 50 */
+      }
+      /* Custom scrollbar to match theme */
+      ::-webkit-scrollbar {
+        width: 8px;
+        height: 8px;
+      }
+      ::-webkit-scrollbar-track {
+        background: #0f172a; 
+      }
+      ::-webkit-scrollbar-thumb {
+        background: #334155; 
+        border-radius: 4px;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        background: #475569; 
+      }
+    </style>
+    <script type="importmap">
+{
+  "imports": {
+    "react": "https://esm.sh/react@18.2.0",
+    "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+    "@google/genai": "https://esm.sh/@google/genai@0.1.1",
+    "lucide-react": "https://esm.sh/lucide-react@0.300.0",
+    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/",
+    "react/": "https://aistudiocdn.com/react@^19.2.0/"
+  }
+}
+</script>
+  </head>
+  <body>
+    <div id="root"></div>
+
+    <script type="text/babel" data-type="module">
+      import React, { useState, useRef, useEffect } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { GoogleGenAI } from '@google/genai';
+      import { Wand2, AlertCircle, Sparkles, Eraser, Palette, Ghost, Loader2, Upload, Image as ImageIcon, Download, Maximize2 } from 'lucide-react';
+
+      // --- Types ---
+      // (Interfaces are virtual in Babel/JS but good for documentation/validity if TS parser is used)
+      
+      const AppStatus = {
+        IDLE: 'IDLE',
+        PROCESSING: 'PROCESSING',
+        SUCCESS: 'SUCCESS',
+        ERROR: 'ERROR',
+      };
+
+      // --- Services ---
+
+      // Note: In a real environment, process.env.API_KEY is injected by the build tool.
+      // For this single-file demo to work, the environment must support process.env.API_KEY replacement 
+      // or it must be manually supplied.
+      const API_KEY = process.env.API_KEY;
+      
+      const ai = new GoogleGenAI({ apiKey: API_KEY });
+
+      const generateEditedImage = async (base64Image, mimeType, prompt) => {
+        try {
+          const response = await ai.models.generateContent({
+            model: 'gemini-2.5-flash-image',
+            contents: {
+              parts: [
+                {
+                  inlineData: {
+                    data: base64Image,
+                    mimeType: mimeType,
+                  },
+                },
+                {
+                  text: prompt,
+                },
+              ],
+            },
+          });
+
+          if (response.candidates && response.candidates[0].content.parts) {
+            for (const part of response.candidates[0].content.parts) {
+              if (part.inlineData && part.inlineData.data) {
+                const base64Response = part.inlineData.data;
+                return `data:image/png;base64,${base64Response}`;
+              }
+            }
+          }
+
+          throw new Error("No image data found in the response.");
+        } catch (error) {
+          console.error("Gemini API Error:", error);
+          throw error;
+        }
+      };
+
+      // --- Utils ---
+
+      const fileToBase64 = (file) => {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.readAsDataURL(file);
+          reader.onload = () => {
+            if (typeof reader.result === 'string') {
+              const base64String = reader.result.split(',')[1];
+              resolve(base64String);
+            } else {
+              reject(new Error('Failed to convert file to base64'));
+            }
+          };
+          reader.onerror = (error) => reject(error);
+        });
+      };
+
+      const createFilePreview = (file) => {
+        return URL.createObjectURL(file);
+      };
+
+      // --- Components ---
+
+      const Button = ({ 
+        children, 
+        isLoading, 
+        variant = 'primary', 
+        className = '', 
+        disabled,
+        ...props 
+      }) => {
+        const baseStyles = "flex items-center justify-center px-6 py-3 rounded-xl font-medium transition-all duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-offset-slate-900";
+        
+        const variants = {
+          primary: "bg-indigo-600 hover:bg-indigo-500 text-white focus:ring-indigo-500 shadow-lg shadow-indigo-600/20",
+          secondary: "bg-slate-700 hover:bg-slate-600 text-slate-100 focus:ring-slate-500",
+          danger: "bg-red-600 hover:bg-red-500 text-white focus:ring-red-500",
+        };
+
+        return (
+          <button
+            className={`${baseStyles} ${variants[variant]} ${disabled || isLoading ? 'opacity-50 cursor-not-allowed' : ''} ${className}`}
+            disabled={disabled || isLoading}
+            {...props}
+          >
+            {isLoading && <Loader2 className="w-5 h-5 mr-2 animate-spin" />}
+            {children}
+          </button>
+        );
+      };
+
+      const ImageUpload = ({ onImageSelected, currentImage }) => {
+        const fileInputRef = useRef(null);
+
+        const handleFileChange = async (event) => {
+          const file = event.target.files?.[0];
+          if (file) {
+            if (!file.type.startsWith('image/')) {
+              alert('Please upload a valid image file');
+              return;
+            }
+
+            try {
+              const base64 = await fileToBase64(file);
+              const preview = createFilePreview(file);
+              onImageSelected({
+                file,
+                previewUrl: preview,
+                base64Data: base64,
+                mimeType: file.type,
+              });
+            } catch (error) {
+              console.error("Error processing file:", error);
+            }
+          }
+        };
+
+        const triggerUpload = () => {
+          fileInputRef.current?.click();
+        };
+
+        return (
+          <div className="w-full">
+            <input
+              type="file"
+              ref={fileInputRef}
+              onChange={handleFileChange}
+              accept="image/*"
+              className="hidden"
+            />
+            
+            {!currentImage ? (
+              <div 
+                onClick={triggerUpload}
+                className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-2xl p-12 flex flex-col items-center justify-center cursor-pointer transition-colors bg-slate-800/50 hover:bg-slate-800 group h-80"
+              >
+                <div className="bg-slate-700 group-hover:bg-indigo-500/20 p-4 rounded-full mb-4 transition-colors">
+                  <Upload className="w-8 h-8 text-slate-400 group-hover:text-indigo-400" />
+                </div>
+                <p className="text-slate-200 font-medium text-lg">Click to upload an image</p>
+                <p className="text-slate-500 text-sm mt-2">Supports JPG, PNG, WEBP</p>
+              </div>
+            ) : (
+              <div className="relative group rounded-2xl overflow-hidden border border-slate-700 bg-slate-800 h-full max-h-[500px] flex items-center justify-center">
+                <img 
+                  src={currentImage} 
+                  alt="Original" 
+                  className="max-h-full max-w-full object-contain"
+                />
+                <div className="absolute inset-0 bg-black/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center backdrop-blur-sm">
+                   <button 
+                      onClick={triggerUpload}
+                      className="bg-white text-slate-900 px-6 py-2 rounded-full font-medium flex items-center gap-2 hover:bg-slate-100 transition-colors"
+                   >
+                     <ImageIcon size={18} />
+                     Change Image
+                   </button>
+                </div>
+                <div className="absolute top-4 left-4 bg-black/50 backdrop-blur-md px-3 py-1 rounded-full text-xs font-medium text-white border border-white/10">
+                  Original
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      const ResultDisplay = ({ imageUrl, isLoading }) => {
+        const handleDownload = () => {
+          if (imageUrl) {
+            const link = document.createElement('a');
+            link.href = imageUrl;
+            link.download = `magic-lens-edit-${Date.now()}.png`;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+          }
+        };
+
+        if (isLoading) {
+          return (
+            <div className="h-80 md:h-full min-h-[400px] bg-slate-800/30 rounded-2xl border border-slate-700 flex flex-col items-center justify-center animate-pulse">
+              <div className="relative w-20 h-20">
+                  <div className="absolute inset-0 border-t-4 border-indigo-500 border-solid rounded-full animate-spin"></div>
+              </div>
+              <p className="text-indigo-300 mt-6 font-medium animate-pulse">Generating magic...</p>
+              <p className="text-slate-500 text-sm mt-2">This might take a few seconds</p>
+            </div>
+          );
+        }
+
+        if (!imageUrl) {
+          return (
+            <div className="h-80 md:h-full min-h-[400px] bg-slate-800/30 rounded-2xl border border-dashed border-slate-700 flex flex-col items-center justify-center text-slate-500">
+              <Maximize2 className="w-12 h-12 mb-4 opacity-20" />
+              <p>Edited image will appear here</p>
+            </div>
+          );
+        }
+
+        return (
+          <div className="relative h-full min-h-[400px] bg-slate-900 rounded-2xl border border-indigo-500/30 overflow-hidden flex items-center justify-center shadow-2xl shadow-black/50">
+             <div className="absolute inset-0 bg-[url('https://www.transparenttextures.com/patterns/cubes.png')] opacity-5"></div>
+             
+             <img 
+              src={imageUrl} 
+              alt="Edited Result" 
+              className="max-h-full max-w-full object-contain relative z-10"
+            />
+            
+            <div className="absolute top-4 left-4 bg-indigo-600/90 backdrop-blur-md px-3 py-1 rounded-full text-xs font-medium text-white border border-indigo-400/30 z-20">
+              Generated Result
+            </div>
+
+            <div className="absolute bottom-6 right-6 z-20">
+              <button 
+                onClick={handleDownload}
+                className="bg-white hover:bg-slate-100 text-slate-900 px-6 py-3 rounded-xl font-semibold shadow-xl flex items-center gap-2 transition-all transform hover:scale-105 active:scale-95"
+              >
+                <Download size={20} />
+                Download
+              </button>
+            </div>
+          </div>
+        );
+      };
+
+      // --- Main App ---
+
+      const SUGGESTIONS = [
+        { text: "Remove the background", icon: <Eraser size={14} /> },
+        { text: "Add a cyberpunk neon filter", icon: <Palette size={14} /> },
+        { text: "Turn it into a pencil sketch", icon: <Wand2 size={14} /> },
+        { text: "Make it look like a vintage photo", icon: <Ghost size={14} /> },
+        { text: "Remove the object in red", icon: <Eraser size={14} /> },
+      ];
+
+      function App() {
+        const [imageState, setImageState] = useState({
+          file: null,
+          previewUrl: null,
+          base64Data: null,
+          mimeType: null,
+        });
+        
+        const [prompt, setPrompt] = useState('');
+        const [status, setStatus] = useState(AppStatus.IDLE);
+        const [resultImage, setResultImage] = useState(null);
+        const [error, setError] = useState(null);
+
+        const handleImageSelect = (newState) => {
+          setImageState(newState);
+          setResultImage(null);
+          setStatus(AppStatus.IDLE);
+          setError(null);
+        };
+
+        const handleGenerate = async () => {
+          if (!imageState.base64Data || !imageState.mimeType) return;
+          if (!prompt.trim()) {
+            setError("Please describe how you want to edit the image.");
+            return;
+          }
+
+          setStatus(AppStatus.PROCESSING);
+          setError(null);
+
+          try {
+            const result = await generateEditedImage(
+              imageState.base64Data,
+              imageState.mimeType,
+              prompt
+            );
+            setResultImage(result);
+            setStatus(AppStatus.SUCCESS);
+          } catch (e) {
+            console.error(e);
+            setStatus(AppStatus.ERROR);
+            setError(e.message || "Failed to generate image. Please try again.");
+          }
+        };
+
+        const handleSuggestionClick = (text) => {
+          setPrompt(text);
+        };
+
+        return (
+          <div className="min-h-screen bg-slate-950 text-slate-200 selection:bg-indigo-500/30">
+            {/* Header */}
+            <header className="sticky top-0 z-50 bg-slate-950/80 backdrop-blur-xl border-b border-slate-800">
+              <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 bg-gradient-to-br from-indigo-500 to-purple-600 rounded-lg flex items-center justify-center shadow-lg shadow-indigo-500/25">
+                    <Sparkles className="w-5 h-5 text-white" />
+                  </div>
+                  <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white to-slate-400">
+                    Magic Lens
+                  </h1>
+                </div>
+                <div className="text-xs font-medium px-3 py-1 bg-slate-800 rounded-full text-slate-400 border border-slate-700">
+                  Powered by Gemini 2.5
+                </div>
+              </div>
+            </header>
+
+            <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+              
+              {/* Main Workspace */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 h-[calc(100vh-140px)] min-h-[800px]">
+                
+                {/* Left Column: Input */}
+                <div className="flex flex-col gap-6 h-full">
+                  
+                  {/* Image Uploader */}
+                  <div className="flex-1 min-h-0 bg-slate-900/50 rounded-2xl p-1">
+                    <ImageUpload 
+                      onImageSelected={handleImageSelect} 
+                      currentImage={imageState.previewUrl} 
+                    />
+                  </div>
+
+                  {/* Controls */}
+                  <div className="bg-slate-900 rounded-2xl p-6 border border-slate-800 shadow-xl">
+                    <label className="block text-sm font-medium text-slate-300 mb-2">
+                      How should we change this image?
+                    </label>
+                    
+                    <div className="relative">
+                      <textarea
+                        value={prompt}
+                        onChange={(e) => setPrompt(e.target.value)}
+                        placeholder="E.g., 'Remove the text in the red circle', 'Add a sunset background'..."
+                        className="w-full bg-slate-950 border border-slate-700 rounded-xl p-4 text-slate-100 placeholder-slate-500 focus:ring-2 focus:ring-indigo-500 focus:border-transparent outline-none resize-none h-28 transition-all"
+                      />
+                      <div className="absolute bottom-3 right-3">
+                         <Wand2 className="text-indigo-500 opacity-50" size={18} />
+                      </div>
+                    </div>
+
+                    {/* Suggestions */}
+                    <div className="mt-4 flex flex-wrap gap-2">
+                      {SUGGESTIONS.map((s, i) => (
+                        <button
+                          key={i}
+                          onClick={() => handleSuggestionClick(s.text)}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-medium text-slate-300 transition-colors"
+                        >
+                          {s.icon}
+                          {s.text}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Error Message */}
+                    {error && (
+                      <div className="mt-4 p-3 bg-red-900/20 border border-red-500/20 rounded-lg flex items-start gap-3 text-red-400 text-sm">
+                        <AlertCircle className="w-5 h-5 flex-shrink-0" />
+                        <p>{error}</p>
+                      </div>
+                    )}
+
+                    {/* Action Button */}
+                    <div className="mt-6">
+                      <Button 
+                        onClick={handleGenerate} 
+                        isLoading={status === AppStatus.PROCESSING}
+                        disabled={!imageState.file || !prompt}
+                        className="w-full"
+                      >
+                        {status === AppStatus.PROCESSING ? 'Processing Image...' : 'Generate Edit'}
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Right Column: Result */}
+                <div className="h-full min-h-0">
+                   <ResultDisplay 
+                      imageUrl={resultImage} 
+                      isLoading={status === AppStatus.PROCESSING} 
+                   />
+                </div>
+
+              </div>
+            </main>
+          </div>
+        );
+      }
+
+      // --- Initialization ---
+
+      const rootElement = document.getElementById('root');
+      if (rootElement) {
+        const root = createRoot(rootElement);
+        root.render(
+          <React.StrictMode>
+            <App />
+          </React.StrictMode>
+        );
+      }
+    </script>
+  </body>
+</html>
